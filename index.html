@@ -1,0 +1,347 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Yoto Chapter Splitter</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 30px 16px;
+  background: #101827;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+main {
+  max-width: 650px;
+  margin: auto;
+}
+h1 { text-align: center; }
+.subtitle {
+  text-align: center;
+  color: #aab7cc;
+}
+.panel {
+  background: #1d293b;
+  padding: 22px;
+  border-radius: 16px;
+  margin-top: 22px;
+}
+input[type=file] {
+  width: 100%;
+  padding: 14px;
+  background: #29384e;
+  border-radius: 9px;
+  color: white;
+}
+button {
+  width: 100%;
+  padding: 15px;
+  margin-top: 15px;
+  border: none;
+  border-radius: 9px;
+  background: #6579ff;
+  color: white;
+  font-size: 16px;
+  font-weight: bold;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+progress {
+  width: 100%;
+  height: 16px;
+  margin-top: 12px;
+}
+#status {
+  color: #b8c7dc;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.chapter {
+  padding: 9px;
+  border-bottom: 1px solid #39465b;
+  display: flex;
+  justify-content: space-between;
+}
+.small {
+  font-size: 12px;
+  color: #aab7cc;
+}
+.success { color: #69e5a0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎧 Yoto Chapter Splitter</h1>
+  <p class="subtitle">
+    Split your audiobook into 29 chapters automatically.
+  </p>
+
+  <div class="panel">
+    <h2>1. Choose your audio</h2>
+    <input id="audio" type="file"
+      accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac">
+
+    <p id="filename" class="small">No file selected.</p>
+
+    <h2>2. Split your chapters</h2>
+    <p class="small">
+      Your audio will be split using the preset timestamps.
+      The last chapter continues to the end of the audio.
+    </p>
+
+    <button id="start">Split Audio & Create ZIP</button>
+
+    <progress id="progress" value="0" max="100"></progress>
+    <p id="status">Waiting for your audio file...</p>
+
+    <button id="download" disabled>
+      Download Chapters ZIP
+    </button>
+  </div>
+
+  <div class="panel">
+    <h2>📚 Your 29 chapters</h2>
+    <div id="chapters"></div>
+  </div>
+
+  <p class="small">
+    Processing happens in your browser. Keep this page open
+    while your chapters are being created. Large audio files
+    may require substantial computer memory.
+  </p>
+</main>
+
+<script type="module">
+import { FFmpeg } from
+  "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js";
+
+import { toBlobURL } from
+  "https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js";
+
+import JSZip from
+  "https://esm.sh/jszip@3.10.1";
+
+const timestamps = [
+  "00:00:00",
+  "00:18:12",
+  "00:38:15",
+  "00:51:49",
+  "01:04:27",
+  "01:17:23",
+  "01:28:19",
+  "01:41:40",
+  "01:48:58",
+  "02:00:58",
+  "02:13:49",
+  "02:26:49",
+  "02:36:39",
+  "02:49:47",
+  "03:01:47",
+  "03:09:00",
+  "03:22:37",
+  "03:35:30",
+  "03:46:30",
+  "03:59:41",
+  "04:12:35",
+  "04:21:43",
+  "04:34:53",
+  "04:47:40",
+  "04:59:32",
+  "05:10:12",
+  "05:22:54",
+  "05:35:16",
+  "05:48:15"
+];
+
+const audio = document.getElementById("audio");
+const startButton = document.getElementById("start");
+const downloadButton = document.getElementById("download");
+const status = document.getElementById("status");
+const progress = document.getElementById("progress");
+const chapters = document.getElementById("chapters");
+
+let zipBlob = null;
+let ffmpeg = null;
+let busy = false;
+
+function seconds(time) {
+  const [h,m,s] = time.split(":").map(Number);
+  return h * 3600 + m * 60 + s;
+}
+
+function displayChapters() {
+  chapters.innerHTML = timestamps.map((time, i) => `
+    <div class="chapter">
+      <span>Chapter ${String(i+1).padStart(2,"0")}</span>
+      <span class="small">${time}</span>
+    </div>
+  `).join("");
+}
+
+displayChapters();
+
+audio.addEventListener("change", () => {
+  const file = audio.files[0];
+  document.getElementById("filename").textContent =
+    file ? file.name : "No file selected.";
+
+  zipBlob = null;
+  downloadButton.disabled = true;
+});
+
+function update(message, percent) {
+  status.textContent = message;
+  if (percent !== undefined) {
+    progress.value = percent;
+  }
+}
+
+async function loadFFmpeg() {
+  if (ffmpeg) return;
+
+  update("Loading audio processing engine...");
+
+  ffmpeg = new FFmpeg();
+
+  ffmpeg.on("log", ({ message }) => {
+    console.log(message);
+  });
+
+  const base =
+    "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
+
+  await ffmpeg.load({
+    coreURL: await toBlobURL(
+      `${base}/ffmpeg-core.js`, "text/javascript"
+    ),
+    wasmURL: await toBlobURL(
+      `${base}/ffmpeg-core.wasm`, "application/wasm"
+    )
+  });
+}
+
+startButton.addEventListener("click", async () => {
+  if (busy) return;
+
+  const file = audio.files[0];
+
+  if (!file) {
+    alert("Please choose an audio file first!");
+    return;
+  }
+
+  busy = true;
+  startButton.disabled = true;
+  downloadButton.disabled = true;
+  zipBlob = null;
+  progress.value = 0;
+
+  try {
+    await loadFFmpeg();
+
+    update("Preparing your audio file...");
+
+    await ffmpeg.writeFile(
+      "input_audio",
+      new Uint8Array(await file.arrayBuffer())
+    );
+
+    const zip = new JSZip();
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const beginning = seconds(timestamps[i]);
+
+      const ending = i + 1 < timestamps.length
+        ? seconds(timestamps[i + 1])
+        : null;
+
+      const chapterName =
+        `Chapter ${String(i+1).padStart(2,"0")}.mp3`;
+
+      const args = [
+        "-y",
+        "-ss", String(beginning),
+        "-i", "input_audio"
+      ];
+
+      if (ending !== null) {
+        args.push("-t", String(ending - beginning));
+      }
+
+      args.push(
+        "-vn",
+        "-c:a", "libmp3lame",
+        "-b:a", "128k",
+        chapterName
+      );
+
+      update(
+        `Creating chapter ${i+1} of 29...`,
+        (i / 29) * 85
+      );
+
+      await ffmpeg.exec(args);
+
+      const output = await ffmpeg.readFile(chapterName);
+
+      if (!output || output.length === 0) {
+        throw new Error(
+          `Chapter ${i+1} is empty. Check that the audio reaches ${timestamps[i]}.`
+        );
+      }
+
+      zip.file(chapterName, output);
+
+      await ffmpeg.deleteFile(chapterName);
+    }
+
+    update("Putting all 29 chapters into your ZIP...", 90);
+
+    zipBlob = await zip.generateAsync(
+      {
+        type: "blob",
+        compression: "STORE"
+      },
+      metadata => {
+        progress.value = 90 + metadata.percent * 0.1;
+      }
+    );
+
+    downloadButton.disabled = false;
+    update("🎉 All 29 chapters are ready!", 100);
+
+    status.classList.add("success");
+
+    await ffmpeg.deleteFile("input_audio");
+
+  } catch (error) {
+    console.error(error);
+    update("Something went wrong: " + error.message);
+    alert("Error: " + error.message);
+  } finally {
+    busy = false;
+    startButton.disabled = false;
+  }
+});
+
+downloadButton.addEventListener("click", () => {
+  if (!zipBlob) return;
+
+  const url = URL.createObjectURL(zipBlob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = "Yoto-Chapters.zip";
+  link.click();
+
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+});
+</script>
+</body>
+</html>
